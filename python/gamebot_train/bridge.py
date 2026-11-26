@@ -245,14 +245,21 @@ class VectorizedBridgeEnv:
         worker_cmd: str | list[str],
         num_workers: int = 4,
         base_seed: int = 0,
+        visual_worker_cmd: str | list[str] | None = None,
     ) -> None:
         if num_workers <= 0:
             raise ValueError("num_workers must be > 0")
         cmd = shlex.split(worker_cmd, posix=False) if isinstance(worker_cmd, str) else list(worker_cmd)
+        visual_cmd = (
+            shlex.split(visual_worker_cmd, posix=False)
+            if isinstance(visual_worker_cmd, str)
+            else (list(visual_worker_cmd) if visual_worker_cmd is not None else None)
+        )
         self.workers: list[SubprocessBridgeWorker] = []
         try:
-            for _ in range(num_workers):
-                self.workers.append(SubprocessBridgeWorker(cmd))
+            for idx in range(num_workers):
+                chosen_cmd = visual_cmd if (idx == 0 and visual_cmd is not None) else cmd
+                self.workers.append(SubprocessBridgeWorker(chosen_cmd))
         except Exception:
             self.close()
             raise
@@ -323,3 +330,58 @@ class VectorizedBridgeEnv:
         for w in self.workers:
             w.close()
         self.workers.clear()
+
+
+class ExternalBridgeEnv:
+    """Attaches directly to an already-running external game engine / GUI TCP bridge."""
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        base_seed: int = 0,
+    ) -> None:
+        if port <= 0:
+            raise ValueError("port must be > 0")
+        self.host = host
+        self.port = port
+        self.base_seed = base_seed
+        self._episode_counter = 0
+        self.client = BridgeClient(host, port)
+        self.spec = self.client.handshake()
+        probe = self.reset()
+        self.agents_per_env = int(probe.obs.shape[0])
+        self.total_agents = int(probe.obs.shape[0])
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def reset(self) -> StepBatch:
+        self._episode_counter += 1
+        return self.client.reset(self.base_seed + self._episode_counter * 97)
+
+    def step(
+        self,
+        discrete: npt.NDArray[np.int32],
+        continuous: npt.NDArray[np.float32],
+    ) -> StepBatch:
+        snap = self.client.step(discrete, continuous)
+        if np.all((snap.terminated | snap.truncated) != 0):
+            self._episode_counter += 1
+            next_snap = self.client.reset(self.base_seed + self._episode_counter * 97)
+            snap = StepBatch(
+                agent_ids=next_snap.agent_ids,
+                obs=next_snap.obs,
+                masks=next_snap.masks,
+                rewards=snap.rewards,
+                terminated=snap.terminated,
+                truncated=snap.truncated,
+            )
+        return snap
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError, BridgeError):
+            self.client.close()

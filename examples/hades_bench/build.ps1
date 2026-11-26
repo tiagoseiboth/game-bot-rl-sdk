@@ -18,7 +18,7 @@ if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found at $vcvars" }
 $outDir = "e:\IA\target\hades_bench"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-$compileCmd = "`"$vcvars`" && cl /nologo /std:c++17 /EHsc /O2 /W4 /WX /I `"e:\IA\crates\bot-ffi\include`" `"e:\IA\examples\hades_bench\main.cpp`" /Fe:`"$outDir\hades_bench.exe`" /Fo:`"$outDir\main.obj`" /link `"e:\IA\target\release\bot_ffi.dll.lib`" ws2_32.lib"
+$compileCmd = "`"$vcvars`" && cl /nologo /std:c++17 /EHsc /O2 /W4 /WX /I `"e:\IA\crates\bot-ffi\include`" `"e:\IA\examples\hades_bench\main.cpp`" /Fe:`"$outDir\hades_bench.exe`" /Fo:`"$outDir\main.obj`" /link `"e:\IA\target\release\bot_ffi.dll.lib`" ws2_32.lib user32.lib gdi32.lib"
 cmd /c $compileCmd
 if ($LASTEXITCODE -ne 0) { throw "MSVC cl.exe compilation failed" }
 

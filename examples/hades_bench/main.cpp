@@ -1,6 +1,7 @@
 #include "gamebot.h"
 #include "gamebot_bridge.hpp"
 #include "hades_sim.hpp"
+#include "hades_gui.hpp"
 
 #include <algorithm>
 #include <array>
@@ -44,6 +45,10 @@ std::string build_spec_json() {
 struct CombatBridgeEnv final : public gamebot::BridgeGameEnv {
     hades::CombatChamber chamber;
     std::mt19937_64 rng{0};
+    hades::EnemyControlOverride active_enemy_override{};
+    std::array<float, 4> last_continuous{{0.0f, 0.0f, 1.0f, 0.0f}};
+    int32_t last_discrete = 0;
+    float last_reward = 0.0f;
 
     std::string spec_json() const override { return combat_spec_json(); }
     uint32_t obs_dim() const override { return hades::COMBAT_OBS_DIM; }
@@ -68,6 +73,7 @@ struct CombatBridgeEnv final : public gamebot::BridgeGameEnv {
         b.hp = 120.0f;
 
         chamber.reset(seed + 17, c_dist(rng), b);
+        last_reward = 0.0f;
         return make_snapshot(0.0f, false, false);
     }
 
@@ -75,7 +81,14 @@ struct CombatBridgeEnv final : public gamebot::BridgeGameEnv {
         const std::vector<int32_t>& discrete,
         const std::vector<float>& continuous
     ) override {
-        const auto res = chamber.step(discrete[0], continuous.data());
+        last_discrete = discrete[0];
+        for (size_t i = 0; i < 4 && i < continuous.size(); ++i) {
+            last_continuous[i] = continuous[i];
+        }
+        const hades::EnemyControlOverride* ovr =
+            (active_enemy_override.enemy_index >= 0) ? &active_enemy_override : nullptr;
+        const auto res = chamber.step_with_overrides(discrete[0], continuous.data(), ovr);
+        last_reward = res.reward;
         const bool truncated = !res.cleared && !res.dead && chamber.tick >= hades::MAX_CHAMBER_TICKS;
         return make_snapshot(res.reward, res.cleared || res.dead, truncated);
     }
@@ -313,17 +326,23 @@ BotRuntimeHandle* create_ffi_runtime(
     const std::string& manifest_path,
     const std::string& dylib_path,
     bool inspect_full,
-    const std::string& jsonl_path
+    const std::string& jsonl_path,
+    bool stochastic = false,
+    float temperature = 1.0f,
+    BotDecisionCallbackC callback = nullptr,
+    void* user_data = nullptr
 ) {
     BotRuntimeConfigC cfg = bot_runtime_default_config();
     cfg.enable_directml = false;
+    cfg.stochastic = stochastic;
+    cfg.temperature = temperature;
     cfg.inspect_level = inspect_full ? BOT_INSPECT_LEVEL_C_FULL_DISTRIBUTION : BOT_INSPECT_LEVEL_C_OFF;
     cfg.top_k = 4;
     cfg.ort_dylib_path = dylib_path.empty() ? nullptr : dylib_path.c_str();
     cfg.jsonl_log_path = jsonl_path.empty() ? nullptr : jsonl_path.c_str();
 
     BotRuntimeHandle* handle = nullptr;
-    BotStatus st = bot_runtime_create(manifest_path.c_str(), &cfg, nullptr, nullptr, &handle);
+    BotStatus st = bot_runtime_create(manifest_path.c_str(), &cfg, callback, user_data, &handle);
     if (st != BOT_STATUS_OK || handle == nullptr) {
         char err[256] = {0};
         bot_runtime_last_error(err, sizeof(err));
@@ -537,7 +556,463 @@ int run_self_tests() {
         return 7;
     }
 
-    std::printf("hades_bench C++ unit tests passed (7/7 invariants)\n");
+    // Invariant 8: human enemy override moves target enemy and fires telegraph cleanly
+    ch.reset(99, 2, b);
+    const float e0_x_before = ch.enemies[0].x;
+    ch.enemies[0].cooldown = 0;
+    ch.enemies[0].telegraph = 0;
+    hades::EnemyControlOverride ovr;
+    ovr.enemy_index = 0;
+    ovr.move_x = 1.0f;
+    ovr.move_y = 0.0f;
+    ovr.aim_x = -1.0f;
+    ovr.aim_y = 0.0f;
+    ovr.trigger_primary = true;
+    const float idle_cont[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+    ch.step_with_overrides(0, idle_cont, &ovr);
+    if (ch.enemies[0].x <= e0_x_before || ch.enemies[0].telegraph == 0) {
+        return 8;
+    }
+    if (!ch.spawn_extra_enemy(1) || ch.fire_hazard_barrage() != 5) {
+        return 9;
+    }
+
+    // Invariant 10: NonBlockingBridgeServer must return Idle immediately without blocking
+    {
+        CombatBridgeEnv nb_env;
+        gamebot::NonBlockingBridgeServer nb_server;
+        if (!nb_server.start(0, "127.0.0.1", false) || nb_server.port() == 0) {
+            return 10;
+        }
+        const auto pstat = nb_server.poll_once(nb_env);
+        if (pstat != gamebot::PollStatus::Idle || nb_server.is_connected()) {
+            return 11;
+        }
+        nb_server.stop();
+    }
+
+    std::printf("hades_bench C++ unit tests passed (10/10 invariants)\n");
+    return 0;
+}
+
+void CALLBACK telemetry_cb(const BotDecisionSummaryC* summary, void* user_data) {
+    if (summary == nullptr || user_data == nullptr) {
+        return;
+    }
+    auto* tel = static_cast<hades_gui::LiveTelemetry*>(user_data);
+    tel->last_action = summary->chosen_action;
+    tel->chosen_prob = summary->chosen_prob;
+    tel->entropy = summary->entropy;
+    tel->latency_us = summary->latency_us;
+    tel->reason_code = static_cast<int>(summary->reason);
+    tel->backend_code = static_cast<int>(summary->backend_used);
+    tel->has_inference = true;
+}
+
+int run_bridge_nonblocking_mode(uint16_t port, uint32_t steps_per_frame) {
+    CombatBridgeEnv env;
+    gamebot::NonBlockingBridgeServer server;
+    if (!server.start(port, "127.0.0.1", true)) {
+        std::fprintf(stderr, "NonBlockingBridgeServer failed to start\n");
+        return 1;
+    }
+    for (;;) {
+        gamebot::PollStatus st = gamebot::PollStatus::Idle;
+        const uint32_t ran = server.poll_up_to(env, steps_per_frame, &st);
+        if (st == gamebot::PollStatus::Closed && server.total_steps() > 0) {
+            return 0;
+        }
+        if (st == gamebot::PollStatus::Error) {
+            return 1;
+        }
+        if (ran == 0) {
+            Sleep(1);
+        }
+    }
+}
+
+int run_bridge_visual_mode(
+    uint16_t port,
+    uint32_t steps_per_frame,
+    int smoke_frames,
+    const std::string& capture_bmp
+) {
+    CombatBridgeEnv env;
+    env.reset(101);
+
+    gamebot::NonBlockingBridgeServer server;
+    if (!server.start(port, "127.0.0.1", true)) {
+        std::fprintf(stderr, "NonBlockingBridgeServer failed to start\n");
+        return 1;
+    }
+
+    hades_gui::HadesWindow win;
+    if (!win.create("Hades Bench — Treinamento PPO ao Vivo (Bridge Nao-Bloqueante)")) {
+        std::fprintf(stderr, "failed to create visual bridge window\n");
+        return 1;
+    }
+
+    hades_gui::LiveTelemetry tel;
+    tel.is_training_bridge = true;
+    tel.mode_badge = "TREINAMENTO PPO AO VIVO";
+    tel.bridge_port = server.port();
+    tel.status_line = "Engine C++ rodando em modo nao-bloqueante; pronta para treino.";
+
+    int frame = 0;
+    while (win.pump_messages()) {
+        auto& inp = win.input();
+        if (inp.request_reset) {
+            inp.request_reset = false;
+            env.reset(101u + static_cast<uint64_t>(frame));
+            tel.push_event("Reset manual da camara de treino");
+        }
+        if (inp.request_spawn_enemy) {
+            inp.request_spawn_enemy = false;
+            if (env.chamber.spawn_extra_enemy()) {
+                tel.push_event("[F] Inimigo extra adicionado durante o treino");
+            }
+        }
+        if (inp.request_barrage) {
+            inp.request_barrage = false;
+            env.chamber.fire_hazard_barrage();
+            tel.push_event("[G] Rajada de projeteis disparada");
+        }
+
+        int32_t dummy_hero_disc = 0;
+        std::array<float, 4> dummy_hero_cont{{0.0f, 0.0f, 1.0f, 0.0f}};
+        bool dummy_hero_ovr = false;
+        win.sample_realtime_controls(
+            env.chamber,
+            env.active_enemy_override,
+            dummy_hero_disc,
+            dummy_hero_cont,
+            dummy_hero_ovr);
+
+        if (!inp.paused) {
+            const uint32_t cap = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(steps_per_frame) * inp.speed_mult)));
+            gamebot::PollStatus st = gamebot::PollStatus::Idle;
+            const uint32_t stepped = server.poll_up_to(env, cap, &st);
+            if (stepped > 0) {
+                tel.continuous_cmd = env.last_continuous;
+                tel.last_action = env.last_discrete;
+                tel.last_reward = env.last_reward;
+            }
+            if (st == gamebot::PollStatus::Closed && server.total_steps() > 0 && smoke_frames <= 0) {
+                tel.status_line = "Cliente Python desconectou; aguardando nova sessao ou fechar janela.";
+            }
+        }
+
+        tel.bridge_connected = server.is_connected();
+        tel.bridge_steps = server.total_steps();
+        tel.run_index = static_cast<int>(server.total_steps() / 120u) + 1;
+        win.render(env.chamber, tel);
+
+        if (inp.request_save_bmp) {
+            inp.request_save_bmp = false;
+            if (!capture_bmp.empty()) {
+                win.save_bmp(capture_bmp);
+            }
+        }
+
+        ++frame;
+        if (smoke_frames > 0 && frame >= smoke_frames) {
+            if (!capture_bmp.empty()) {
+                win.save_bmp(capture_bmp);
+            }
+            break;
+        }
+        Sleep(16);
+    }
+
+    server.stop();
+    return 0;
+}
+
+int run_play_mode(
+    const std::string& combat_manifest,
+    const std::string& build_manifest,
+    const std::string& dylib_path,
+    const std::string& combat_log,
+    const std::string& build_log,
+    uint64_t seed,
+    bool initial_stochastic,
+    float temperature,
+    int smoke_frames,
+    const std::string& capture_bmp
+) {
+    if (!combat_log.empty()) std::remove(combat_log.c_str());
+    if (!build_log.empty()) std::remove(build_log.c_str());
+
+    hades_gui::LiveTelemetry tel;
+    BotRuntimeHandle* combat_greedy = create_ffi_runtime(
+        combat_manifest, dylib_path, !combat_log.empty(), combat_log, false, 1.0f, &telemetry_cb, &tel);
+    BotRuntimeHandle* combat_stoch = create_ffi_runtime(
+        combat_manifest, dylib_path, true, "", true, temperature, &telemetry_cb, &tel);
+    BotRuntimeHandle* build_h = create_ffi_runtime(
+        build_manifest, dylib_path, !build_log.empty(), build_log, false, 1.0f, nullptr, nullptr);
+
+    hades_gui::HadesWindow win;
+    if (!win.create("Hades Bench — Janela Interativa (Humano vs Bot)")) {
+        std::fprintf(stderr, "failed to create interactive play window\n");
+        bot_runtime_destroy(combat_greedy);
+        bot_runtime_destroy(combat_stoch);
+        bot_runtime_destroy(build_h);
+        return 1;
+    }
+
+    win.input().stochastic = initial_stochastic;
+
+    hades::BuildDraftState draft;
+    hades::CombatChamber chamber;
+    std::vector<std::string> build_contexts;
+    std::vector<std::string> combat_contexts;
+
+    uint64_t global_tick = 0;
+    int run_idx = 0;
+    int build_overlay_frames = 0;
+    float sim_accum = 0.0f;
+    bool in_combat = false;
+
+    auto perform_build_step = [&](int screen_idx) {
+        int rerolls_here = 0;
+        int32_t chosen_opt = 0;
+        for (;;) {
+            const auto b_obs = draft.build_obs();
+            const auto b_mask = draft.action_mask();
+            const uint64_t aid = 0;
+            BotDecisionSummaryC b_sum{};
+            BotStatus st = bot_runtime_step_batch(
+                build_h,
+                static_cast<uint64_t>(run_idx * 16 + screen_idx * 3 + rerolls_here),
+                &aid,
+                b_obs.data(),
+                b_obs.size(),
+                b_mask.data(),
+                b_mask.size(),
+                1,
+                &chosen_opt,
+                1,
+                nullptr,
+                0,
+                &b_sum,
+                1);
+            if (st != BOT_STATUS_OK || chosen_opt < 0 || chosen_opt >= 4 || b_mask[static_cast<size_t>(chosen_opt)] != 1) {
+                chosen_opt = 0;
+            }
+            if (!build_log.empty()) {
+                build_contexts.push_back(draft.json_context());
+            }
+
+            if (chosen_opt == 3 && !draft.is_shop && draft.chamber > 0 && draft.build.rerolls > 0 && rerolls_here < 2) {
+                draft.build.rerolls -= 1;
+                rerolls_here += 1;
+                draft.generate_boon_or_shop(draft.chamber);
+                continue;
+            }
+            break;
+        }
+
+        tel.build_overlay_active = true;
+        tel.build_screen_title = (draft.chamber == 0)
+                                     ? "ESCOLHA DE ARMA (Build Bot)"
+                                     : (draft.is_shop ? "LOJA DE CARONTE (Build Bot)" : "BENCAO DOS DEUSES (Build Bot)");
+        tel.build_offers = draft.current_offers;
+        tel.build_chosen_idx = (chosen_opt < 3) ? chosen_opt : -1;
+        tel.build_rerolls_used = rerolls_here;
+
+        if (chosen_opt < 3) {
+            const auto& chosen = draft.current_offers[static_cast<size_t>(chosen_opt)];
+            draft.build.apply_offer(chosen);
+            char ev[160];
+            std::snprintf(ev, sizeof(ev), "Build Cam %d: %s", screen_idx + 1, chosen.name.c_str());
+            tel.push_event(ev);
+        } else {
+            tel.push_event("Build: Economizou ouro na Loja de Caronte");
+        }
+
+        const uint64_t ch_seed = (seed + static_cast<uint64_t>(run_idx) * 101u) * 31u + static_cast<uint64_t>(screen_idx + 1);
+        chamber.reset(ch_seed, screen_idx + 1, draft.build);
+        win.input().controlled_enemy = 0;
+        build_overlay_frames = (screen_idx == 0) ? 14 : 26;
+        in_combat = false;
+    };
+
+    auto start_new_run = [&]() {
+        run_idx += 1;
+        const uint64_t ep_seed = seed + static_cast<uint64_t>(run_idx - 1) * 101u;
+        draft.reset(ep_seed);
+        tel.run_index = run_idx;
+        tel.run_dmg_dealt = 0.0f;
+        tel.run_dmg_taken = 0.0f;
+        tel.run_dodges = 0;
+        tel.status_line = "Run iniciada: Build Bot escolhendo equipamento...";
+        perform_build_step(0);
+    };
+
+    start_new_run();
+
+    int frame = 0;
+    while (win.pump_messages()) {
+        auto& inp = win.input();
+        if (inp.request_toggle_stochastic) {
+            inp.request_toggle_stochastic = false;
+            inp.stochastic = !inp.stochastic;
+            tel.push_event(inp.stochastic ? "[T] Politica alterada -> Estocastica" : "[T] Politica alterada -> Greedy");
+        }
+        if (inp.request_reset) {
+            inp.request_reset = false;
+            tel.push_event("[R] Run reiniciada pelo usuario");
+            start_new_run();
+        }
+        if (inp.request_spawn_enemy && in_combat) {
+            inp.request_spawn_enemy = false;
+            if (chamber.spawn_extra_enemy()) {
+                tel.push_event("[F] Inimigo extra spawnado na arena!");
+            }
+        } else {
+            inp.request_spawn_enemy = false;
+        }
+        if (inp.request_barrage && in_combat) {
+            inp.request_barrage = false;
+            chamber.fire_hazard_barrage();
+            tel.push_event("[G] Rajada de projeteis lancada contra o bot!");
+        } else {
+            inp.request_barrage = false;
+        }
+
+        if (!inp.paused) {
+            if (!in_combat) {
+                build_overlay_frames -= 1;
+                if (build_overlay_frames <= 0) {
+                    tel.build_overlay_active = false;
+                    in_combat = true;
+                    tel.status_line = "Em combate! Use [1] Observar, [2] Controlar Inimigo ou [3] Heroi.";
+                }
+            } else {
+                // Target ~20 sim ticks/sec scaled by speed_mult at ~60 FPS
+                sim_accum += 0.34f * inp.speed_mult;
+                const int max_substeps = 6;
+                int ran = 0;
+                while (sim_accum >= 1.0f && ran < max_substeps) {
+                    sim_accum -= 1.0f;
+                    ++ran;
+
+                    hades::EnemyControlOverride enemy_ovr;
+                    int32_t human_disc = 0;
+                    std::array<float, 4> human_cont{{0.0f, 0.0f, 1.0f, 0.0f}};
+                    bool human_hero = false;
+                    win.sample_realtime_controls(chamber, enemy_ovr, human_disc, human_cont, human_hero);
+
+                    const auto obs = chamber.build_obs();
+                    const auto mask = chamber.action_mask();
+                    std::copy(mask.begin(), mask.end(), tel.last_mask.begin());
+
+                    int32_t act = human_disc;
+                    float cont[4] = {human_cont[0], human_cont[1], human_cont[2], human_cont[3]};
+
+                    if (!human_hero) {
+                        const uint64_t aid = 0;
+                        int32_t out_disc[1] = {0};
+                        float out_cont[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        BotDecisionSummaryC sum{};
+                        BotRuntimeHandle* active_h = inp.stochastic ? combat_stoch : combat_greedy;
+                        BotStatus st = bot_runtime_step_batch(
+                            active_h,
+                            global_tick,
+                            &aid,
+                            obs.data(),
+                            obs.size(),
+                            mask.data(),
+                            mask.size(),
+                            1,
+                            out_disc,
+                            1,
+                            out_cont,
+                            4,
+                            &sum,
+                            1);
+                        if (st == BOT_STATUS_OK) {
+                            act = (out_disc[0] >= 0 && out_disc[0] < 6 && mask[static_cast<size_t>(out_disc[0])] == 1)
+                                      ? out_disc[0]
+                                      : 0;
+                            for (int k = 0; k < 4; ++k) {
+                                cont[k] = out_cont[k];
+                            }
+                            if (!inp.stochastic && !combat_log.empty()) {
+                                static const char* kActLabels[6] = {"none", "attack", "special", "cast", "dash", "call"};
+                                combat_contexts.push_back(combat_json_context(chamber, kActLabels[act]));
+                            }
+                        }
+                    } else {
+                        tel.last_action = act;
+                        tel.chosen_prob = 1.0f;
+                        tel.entropy = 0.0f;
+                        tel.has_inference = true;
+                    }
+
+                    for (int k = 0; k < 4; ++k) {
+                        tel.continuous_cmd[static_cast<size_t>(k)] = cont[k];
+                    }
+
+                    const auto step_res = chamber.step_with_overrides(
+                        act,
+                        cont,
+                        (enemy_ovr.enemy_index >= 0) ? &enemy_ovr : nullptr);
+                    tel.run_dmg_dealt += step_res.dmg_dealt;
+                    tel.run_dmg_taken += step_res.dmg_taken;
+                    tel.run_dodges += step_res.dodged_hits;
+                    global_tick += 1;
+
+                    if (step_res.cleared || step_res.dead || chamber.tick >= hades::MAX_CHAMBER_TICKS) {
+                        draft.build.hp = chamber.build.hp;
+                        if (step_res.cleared) {
+                            draft.build.gold += 35;
+                            char ev[128];
+                            std::snprintf(ev, sizeof(ev), "Camara %d/%d LIMPA! (+35g)", chamber.chamber_idx, hades::NUM_CHAMBERS);
+                            tel.push_event(ev);
+                            if (chamber.chamber_idx >= hades::NUM_CHAMBERS) {
+                                tel.full_clears += 1;
+                                tel.push_event(">>> RUN COMPLETA (5/5 CAMARAS)! <<<");
+                                start_new_run();
+                            } else {
+                                const int next_screen = chamber.chamber_idx; // 1..4
+                                draft.generate_boon_or_shop(next_screen + 1);
+                                perform_build_step(next_screen);
+                            }
+                        } else {
+                            tel.push_event("Heroi derrotado! Iniciando nova run...");
+                            start_new_run();
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        win.render(chamber, tel);
+        if (inp.request_save_bmp) {
+            inp.request_save_bmp = false;
+            if (!capture_bmp.empty()) {
+                win.save_bmp(capture_bmp);
+            }
+        }
+
+        ++frame;
+        if (smoke_frames > 0 && frame >= smoke_frames) {
+            if (!capture_bmp.empty()) {
+                win.save_bmp(capture_bmp);
+            }
+            break;
+        }
+        Sleep(16);
+    }
+
+    bot_runtime_destroy(combat_greedy);
+    bot_runtime_destroy(combat_stoch);
+    bot_runtime_destroy(build_h);
+
+    enrich_jsonl_with_contexts(combat_log, combat_contexts);
+    enrich_jsonl_with_contexts(build_log, build_contexts);
     return 0;
 }
 
@@ -550,8 +1025,14 @@ int main(int argc, char** argv) {
     std::string dylib_path;
     std::string combat_log;
     std::string build_log;
+    std::string capture_bmp;
     int episodes = 30;
     uint64_t seed = 42;
+    uint16_t port = 0;
+    uint32_t steps_per_frame = 8;
+    int smoke_frames = 0;
+    bool stochastic = false;
+    float temperature = 1.0f;
 
     for (int i = 1; i < argc; ++i) {
         std::string flag = argv[i];
@@ -568,8 +1049,14 @@ int main(int argc, char** argv) {
         else if (flag == "--dylib") dylib_path = next_arg();
         else if (flag == "--combat-log") combat_log = next_arg();
         else if (flag == "--build-log") build_log = next_arg();
+        else if (flag == "--capture-bmp") capture_bmp = next_arg();
         else if (flag == "--episodes") episodes = std::stoi(next_arg());
         else if (flag == "--seed") seed = std::stoull(next_arg());
+        else if (flag == "--port") port = static_cast<uint16_t>(std::stoul(next_arg()));
+        else if (flag == "--steps-per-frame") steps_per_frame = static_cast<uint32_t>(std::stoul(next_arg()));
+        else if (flag == "--smoke-frames") smoke_frames = std::stoi(next_arg());
+        else if (flag == "--stochastic") stochastic = true;
+        else if (flag == "--temperature") temperature = std::stof(next_arg());
         else {
             std::fprintf(stderr, "unknown flag: %s\n", flag.c_str());
             return 2;
@@ -582,6 +1069,29 @@ int main(int argc, char** argv) {
     if (mode == "bridge-combat") {
         CombatBridgeEnv env;
         return gamebot::BridgeServer::serve_stdio_ready(env);
+    }
+    if (mode == "bridge-nonblocking") {
+        return run_bridge_nonblocking_mode(port, steps_per_frame);
+    }
+    if (mode == "bridge-visual") {
+        return run_bridge_visual_mode(port, steps_per_frame, smoke_frames, capture_bmp);
+    }
+    if (mode == "play") {
+        if (combat_manifest.empty() || build_manifest.empty()) {
+            std::fprintf(stderr, "--combat-manifest and --build-manifest required for play\n");
+            return 2;
+        }
+        return run_play_mode(
+            combat_manifest,
+            build_manifest,
+            dylib_path,
+            combat_log,
+            build_log,
+            seed,
+            stochastic,
+            temperature,
+            smoke_frames,
+            capture_bmp);
     }
     if (mode == "bridge-build") {
         if (combat_manifest.empty()) {
@@ -678,6 +1188,8 @@ int main(int argc, char** argv) {
         return beats_baseline ? 0 : 1;
     }
 
-    std::fprintf(stderr, "usage: hades_bench --mode <test|bridge-combat|bridge-build|eval>\n");
+    std::fprintf(
+        stderr,
+        "usage: hades_bench --mode <test|bridge-combat|bridge-build|bridge-nonblocking|bridge-visual|play|eval>\n");
     return 2;
 }

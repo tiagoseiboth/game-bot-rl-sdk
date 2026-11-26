@@ -16,6 +16,14 @@ from urllib.parse import parse_qs, urlparse
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 _KNOWN_GAMES: dict[str, tuple[str, str]] = {
+    "hades_bench/interactive_combat.jsonl": (
+        "Hades Bench — Interativo (Combate ao Vivo)",
+        "Janela Gráfica Win32 • Combate Humano vs Bot",
+    ),
+    "hades_bench/interactive_build.jsonl": (
+        "Hades Bench — Interativo (Builds ao Vivo)",
+        "Janela Gráfica Win32 • Escolhas de Armas/Bênçãos",
+    ),
     "hades_bench/build_decisions.jsonl": (
         "Hades Bench — Build (Armas & Bênçãos)",
         "C++17 Roguelike • Decisão Estratégica (Discrete)",

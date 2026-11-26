@@ -123,6 +123,31 @@ struct Enemy {
     int telegraph = 0;
     int cooldown = 0;
     bool alive = true;
+    bool burst_pending = false;
+    bool has_custom_aim = false;
+    float aim_x = 0.0f;
+    float aim_y = 0.0f;
+};
+
+struct EnemyControlOverride {
+    int enemy_index = -1;
+    float move_x = 0.0f;
+    float move_y = 0.0f;
+    float aim_x = 0.0f;
+    float aim_y = 0.0f;
+    bool trigger_primary = false;
+    bool trigger_burst = false;
+};
+
+struct VisualFx {
+    float x = 0.0f;
+    float y = 0.0f;
+    float vx = 0.0f;
+    float vy = 0.0f;
+    float radius = 1.5f;
+    int kind = 0; // 0=slash, 1=special pulse, 2=call nova, 3=dash ghost, 4=enemy burst
+    int ttl = 5;
+    int max_ttl = 5;
 };
 
 struct Projectile {
@@ -162,6 +187,7 @@ public:
     BuildState build{};
     std::vector<Enemy> enemies;
     std::vector<Projectile> projectiles;
+    std::vector<VisualFx> vfx;
 
     void reset(uint64_t seed, int chamber, const BuildState& in_build) {
         rng_.seed(seed);
@@ -185,6 +211,7 @@ public:
         tick = 0;
         enemies.clear();
         projectiles.clear();
+        vfx.clear();
 
         std::uniform_real_distribution<float> ydist(-6.5f, 6.5f);
         if (chamber_idx < NUM_CHAMBERS) {
@@ -318,13 +345,85 @@ public:
         return obs;
     }
 
+    bool spawn_extra_enemy(int kind = -1) {
+        if (enemies.size() >= 12) {
+            return false;
+        }
+        std::uniform_int_distribution<int> kind_dist(0, 1);
+        std::uniform_real_distribution<float> ydist(-8.0f, 8.0f);
+        Enemy e;
+        e.kind = (kind >= 0 && kind <= 2) ? kind : kind_dist(rng_);
+        e.x = (px >= 0.0f) ? -9.5f : 9.5f;
+        e.y = ydist(rng_);
+        e.max_hp = (e.kind == 2) ? 160.0f : (52.0f + static_cast<float>(chamber_idx) * 12.0f);
+        e.hp = e.max_hp;
+        e.cooldown = 6;
+        enemies.push_back(e);
+        VisualFx fx;
+        fx.x = e.x;
+        fx.y = e.y;
+        fx.radius = 2.0f;
+        fx.kind = 4;
+        fx.ttl = 8;
+        fx.max_ttl = 8;
+        vfx.push_back(fx);
+        return true;
+    }
+
+    int fire_hazard_barrage() {
+        const float origin_x = (px >= 0.0f) ? -10.5f : 10.5f;
+        const float origin_y = (py >= 0.0f) ? -7.5f : 7.5f;
+        const float base_ang = std::atan2(py - origin_y, px - origin_x);
+        int fired = 0;
+        for (int i = -2; i <= 2; ++i) {
+            const float ang = base_ang + static_cast<float>(i) * 0.22f;
+            Projectile shot;
+            shot.x = origin_x;
+            shot.y = origin_y;
+            shot.vx = std::cos(ang) * 9.5f;
+            shot.vy = std::sin(ang) * 9.5f;
+            shot.dmg = 12.0f;
+            shot.from_player = false;
+            shot.active = true;
+            projectiles.push_back(shot);
+            ++fired;
+        }
+        VisualFx fx;
+        fx.x = origin_x;
+        fx.y = origin_y;
+        fx.radius = 2.4f;
+        fx.kind = 4;
+        fx.ttl = 7;
+        fx.max_ttl = 7;
+        vfx.push_back(fx);
+        return fired;
+    }
+
     CombatStepResult step(int32_t discrete_act, const float* cont) {
+        return step_with_overrides(discrete_act, cont, nullptr);
+    }
+
+    CombatStepResult step_with_overrides(
+        int32_t discrete_act,
+        const float* cont,
+        const EnemyControlOverride* enemy_override
+    ) {
         CombatStepResult res;
         const float prev_dist = nearest_enemy_dist();
         const auto mask = action_mask();
         const int32_t act = (discrete_act >= 0 && discrete_act < 6 && mask[static_cast<size_t>(discrete_act)] == 1)
                                 ? discrete_act
                                 : 0;
+
+        for (auto& fx : vfx) {
+            fx.x += fx.vx * 0.05f;
+            fx.y += fx.vy * 0.05f;
+            fx.ttl -= 1;
+        }
+        vfx.erase(
+            std::remove_if(vfx.begin(), vfx.end(), [](const VisualFx& f) { return f.ttl <= 0; }),
+            vfx.end()
+        );
 
         float mx = std::clamp(cont[0], -1.0f, 1.0f);
         float my = std::clamp(cont[1], -1.0f, 1.0f);
@@ -355,6 +454,7 @@ public:
             const float dy_dir = (mmag > 0.08f) ? (my / mmag) : aim_y;
             pvx = dx_dir * 26.0f * build.speed_mult;
             pvy = dy_dir * 26.0f * build.speed_mult;
+            vfx.push_back(VisualFx{px, py, 0.0f, 0.0f, 1.3f, 3, 5, 5});
         } else {
             const float move_speed = (action_lock > 0 ? 4.0f : 9.0f) * build.speed_mult;
             pvx = mx * move_speed;
@@ -397,6 +497,7 @@ public:
                 pr.active = true;
                 projectiles.push_back(pr);
             } else {
+                vfx.push_back(VisualFx{px + aim_x * 1.1f, py + aim_y * 1.1f, 0.0f, 0.0f, w.atk_reach, 0, 4, 4});
                 for (auto& e : enemies) {
                     if (!e.alive) {
                         continue;
@@ -415,6 +516,7 @@ public:
         } else if (act == static_cast<int32_t>(CombatAction::Special)) {
             action_lock = w.atk_lock + 1;
             special_cd = w.spec_cd;
+            vfx.push_back(VisualFx{px, py, 0.0f, 0.0f, w.spec_radius, 1, 5, 5});
             for (auto& e : enemies) {
                 if (!e.alive) {
                     continue;
@@ -441,6 +543,7 @@ public:
         } else if (act == static_cast<int32_t>(CombatAction::Call)) {
             call_gauge = 0.0f;
             iframe_ticks = std::max(iframe_ticks, 6);
+            vfx.push_back(VisualFx{px, py, 0.0f, 0.0f, 8.5f, 2, 8, 8});
             for (auto& e : enemies) {
                 if (!e.alive) {
                     continue;
@@ -501,8 +604,9 @@ public:
             }
         }
 
-        // Update enemies
-        for (auto& e : enemies) {
+        // Update enemies (autonomous AI unless overridden by user control)
+        for (size_t eidx = 0; eidx < enemies.size(); ++eidx) {
+            auto& e = enemies[eidx];
             if (!e.alive) {
                 continue;
             }
@@ -510,11 +614,57 @@ public:
             const float dy = py - e.y;
             const float dist = std::sqrt(dx * dx + dy * dy);
             const float inv = 1.0f / std::max(0.01f, dist);
+            const bool is_human = (enemy_override != nullptr &&
+                                   static_cast<size_t>(std::max(-1, enemy_override->enemy_index)) == eidx &&
+                                   enemy_override->enemy_index >= 0);
+
+            if (is_human) {
+                float emx = std::clamp(enemy_override->move_x, -1.0f, 1.0f);
+                float emy = std::clamp(enemy_override->move_y, -1.0f, 1.0f);
+                const float emmag = std::sqrt(emx * emx + emy * emy);
+                if (emmag > 1.0f) {
+                    emx /= emmag;
+                    emy /= emmag;
+                }
+                const float human_spd = (e.kind == 2) ? 6.2f : 7.0f;
+                e.x = std::clamp(e.x + emx * human_spd * dt, -ARENA_HALF, ARENA_HALF);
+                e.y = std::clamp(e.y + emy * human_spd * dt, -ARENA_HALF, ARENA_HALF);
+
+                const float eamag = std::sqrt(
+                    enemy_override->aim_x * enemy_override->aim_x +
+                    enemy_override->aim_y * enemy_override->aim_y);
+                if (eamag > 0.05f) {
+                    e.has_custom_aim = true;
+                    e.aim_x = enemy_override->aim_x / eamag;
+                    e.aim_y = enemy_override->aim_y / eamag;
+                }
+            }
 
             if (e.telegraph > 0) {
                 e.telegraph -= 1;
                 if (e.telegraph == 0) {
-                    if (e.kind == 0 && dist <= 2.5f) {
+                    const float dir_x = e.has_custom_aim ? e.aim_x : (dx * inv);
+                    const float dir_y = e.has_custom_aim ? e.aim_y : (dy * inv);
+                    const bool fire_burst = e.burst_pending;
+                    e.burst_pending = false;
+                    e.has_custom_aim = false;
+
+                    if (fire_burst) {
+                        const float base_ang = std::atan2(dir_y, dir_x);
+                        for (int k = -2; k <= 2; ++k) {
+                            const float ang = base_ang + static_cast<float>(k) * 0.22f;
+                            Projectile shot;
+                            shot.x = e.x;
+                            shot.y = e.y;
+                            shot.vx = std::cos(ang) * 10.0f;
+                            shot.vy = std::sin(ang) * 10.0f;
+                            shot.dmg = 12.0f;
+                            shot.from_player = false;
+                            shot.active = true;
+                            projectiles.push_back(shot);
+                        }
+                        vfx.push_back(VisualFx{e.x, e.y, 0.0f, 0.0f, 2.5f, 4, 6, 6});
+                    } else if (e.kind == 0 && !is_human && dist <= 2.5f) {
                         if (iframe_ticks > 0) {
                             res.dodged_hits += 1;
                             res.reward += 0.35f;
@@ -523,12 +673,25 @@ public:
                             build.hp = std::max(0.0f, build.hp - hit);
                             res.dmg_taken += hit;
                         }
+                    } else if (e.kind == 0 && is_human) {
+                        // Human striker performs melee slam + short shockwave dart in aim direction
+                        if (dist <= 2.8f) {
+                            if (iframe_ticks > 0) {
+                                res.dodged_hits += 1;
+                                res.reward += 0.35f;
+                            } else {
+                                const float hit = 15.0f;
+                                build.hp = std::max(0.0f, build.hp - hit);
+                                res.dmg_taken += hit;
+                            }
+                        }
+                        vfx.push_back(VisualFx{e.x, e.y, 0.0f, 0.0f, 2.8f, 4, 5, 5});
                     } else if (e.kind == 1) {
                         Projectile shot;
                         shot.x = e.x;
                         shot.y = e.y;
-                        shot.vx = dx * inv * 10.5f;
-                        shot.vy = dy * inv * 10.5f;
+                        shot.vx = dir_x * 10.5f;
+                        shot.vy = dir_y * 10.5f;
                         shot.dmg = 12.0f;
                         shot.from_player = false;
                         shot.active = true;
@@ -557,7 +720,17 @@ public:
                             projectiles.push_back(shot);
                         }
                     }
-                    e.cooldown = (e.kind == 2) ? 14 : 18;
+                    e.cooldown = (e.kind == 2) ? 14 : (is_human ? 10 : 18);
+                }
+            } else if (is_human) {
+                if (e.cooldown > 0) {
+                    e.cooldown -= 1;
+                } else if (enemy_override->trigger_burst) {
+                    e.burst_pending = true;
+                    e.telegraph = 5;
+                } else if (enemy_override->trigger_primary) {
+                    e.burst_pending = false;
+                    e.telegraph = 4;
                 }
             } else {
                 const float desired = (e.kind == 1) ? 6.5f : 1.7f;
