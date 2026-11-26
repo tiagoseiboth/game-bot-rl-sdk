@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import shlex
 import socket
 import struct
@@ -225,10 +226,8 @@ class SubprocessBridgeWorker:
         self.spec = self.client.handshake()
 
     def close(self) -> None:
-        try:
+        with contextlib.suppress(OSError, BridgeError):
             self.client.close()
-        except Exception:
-            pass
         if self.proc.poll() is None:
             self.proc.terminate()
             try:

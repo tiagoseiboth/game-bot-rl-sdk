@@ -131,9 +131,8 @@ def test_bridge_client_handshake_reset_step_close_and_version_error() -> None:
 
     t2 = threading.Thread(target=bad_server, daemon=True)
     t2.start()
-    with BridgeClient("127.0.0.1", port2) as bad_client:
-        with pytest.raises(BridgeError):
-            bad_client.handshake()
+    with BridgeClient("127.0.0.1", port2) as bad_client, pytest.raises(BridgeError):
+        bad_client.handshake()
     srv.close()
     srv2.close()
 

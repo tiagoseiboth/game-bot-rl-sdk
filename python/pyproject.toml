@@ -39,3 +39,7 @@ target-version = "py312"
 [tool.mypy]
 python_version = "3.12"
 strict = true
+
+[[tool.mypy.overrides]]
+module = ["onnx", "onnx.*", "onnxruntime", "onnxruntime.*", "onnxscript", "onnxscript.*"]
+ignore_missing_imports = true
