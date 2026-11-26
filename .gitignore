@@ -10,6 +10,6 @@ python/__pycache__/
 .mypy_cache/
 .ruff_cache/
 runtime/bin/*.dll
-artifacts/runs/
+artifacts/
 *.jsonl
 *.onnx.data

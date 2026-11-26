@@ -53,6 +53,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "arena_2d"
+version = "0.1.0"
+dependencies = [
+ "bot-bridge",
+ "bot-core",
+ "bot-runtime-ort",
+ "rand",
+ "rand_chacha",
+ "serde_json",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,13 @@
+[package]
+name = "arena_2d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bot-core = { path = "../../crates/bot-core" }
+bot-runtime-ort = { path = "../../crates/bot-runtime-ort" }
+bot-bridge = { path = "../../crates/bot-bridge" }
+rand.workspace = true
+rand_chacha.workspace = true
+serde_json.workspace = true
