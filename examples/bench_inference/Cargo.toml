@@ -1,0 +1,9 @@
+[package]
+name = "bench_inference"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bot-core = { path = "../../crates/bot-core" }
+bot-runtime-ort = { path = "../../crates/bot-runtime-ort" }

@@ -6,6 +6,8 @@ members = [
     "crates/bot-ffi",
     "crates/bot-bridge",
     "examples/arena_2d",
+    "examples/tactical_turn",
+    "examples/bench_inference",
 ]
 
 [workspace.package]
