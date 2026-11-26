@@ -74,6 +74,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bot-bridge"
+version = "0.1.0"
+dependencies = [
+ "bot-core",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "bot-core"
 version = "0.1.0"
 dependencies = [

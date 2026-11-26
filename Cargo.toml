@@ -4,6 +4,7 @@ members = [
     "crates/bot-core",
     "crates/bot-runtime-ort",
     "crates/bot-ffi",
+    "crates/bot-bridge",
 ]
 
 [workspace.package]
