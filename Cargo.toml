@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/bot-core",
+    "crates/bot-runtime-ort",
 ]
 
 [workspace.package]
@@ -17,6 +18,6 @@ hex = "0.4"
 rand = "0.8"
 rand_chacha = "0.3"
 thiserror = "2.0"
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "directml", "ndarray"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "directml", "ndarray", "api-24"] }
 ndarray = "0.17"
 cbindgen = "0.28"
