@@ -1,0 +1,15 @@
+[package]
+name = "bot-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bot-core = { path = "../bot-core" }
+bot-runtime-ort = { path = "../bot-runtime-ort" }
+
+[build-dependencies]
+cbindgen.workspace = true

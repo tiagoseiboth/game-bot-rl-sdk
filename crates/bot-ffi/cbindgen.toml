@@ -1,0 +1,21 @@
+language = "C"
+cpp_compat = true
+include_guard = "GAMEBOT_FFI_H"
+pragma_once = true
+documentation = true
+documentation_style = "doxy"
+
+[export]
+include = [
+    "BotStatus",
+    "BotInspectLevelC",
+    "BotBackendKindC",
+    "BotDecisionReasonC",
+    "BotRuntimeConfigC",
+    "BotDecisionSummaryC",
+    "BotDecisionCallbackC",
+    "BotRuntimeHandle",
+]
+
+[enum]
+rename_variants = "QualifiedScreamingSnakeCase"
