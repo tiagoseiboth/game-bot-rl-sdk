@@ -167,7 +167,7 @@ impl DecisionInspector {
             return false;
         }
         let stride = self.config.tick_stride.max(1);
-        if tick % stride != 0 {
+        if !tick.is_multiple_of(stride) {
             return false;
         }
         if let Some(filter) = &self.config.agent_filter {

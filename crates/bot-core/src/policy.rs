@@ -31,7 +31,7 @@ pub fn masked_softmax(
     let mut has_valid = false;
 
     for (idx, &logit) in logits.iter().enumerate() {
-        let allowed = mask.map_or(true, |m| m[idx] != 0);
+        let allowed = mask.is_none_or(|m| m[idx] != 0);
         if allowed {
             if !logit.is_finite() {
                 return Err(FallbackCause::InvalidFloat);
@@ -54,7 +54,7 @@ pub fn masked_softmax(
     let mut probs = vec![0.0f32; logits.len()];
     let mut sum = 0.0f32;
     for (idx, &logit) in logits.iter().enumerate() {
-        let allowed = mask.map_or(true, |m| m[idx] != 0);
+        let allowed = mask.is_none_or(|m| m[idx] != 0);
         if allowed {
             let exp_val = ((logit / temperature) - max_valid).exp();
             probs[idx] = exp_val;
@@ -199,7 +199,7 @@ pub fn select_discrete_branch(
         let best_idx = probs
             .iter()
             .enumerate()
-            .filter(|(i, _)| mask.map_or(true, |m| m[*i] != 0))
+            .filter(|(i, _)| mask.is_none_or(|m| m[*i] != 0))
             .max_by(|(ia, pa), (ib, pb)| pa.total_cmp(pb).then_with(|| ib.cmp(ia)))
             .map(|(i, _)| i)
             .unwrap_or(0);
@@ -209,7 +209,7 @@ pub fn select_discrete_branch(
         let mut cdf = 0.0f32;
         let mut picked = None;
         for (idx, &p) in probs.iter().enumerate() {
-            if mask.map_or(true, |m| m[idx] != 0) {
+            if mask.is_none_or(|m| m[idx] != 0) {
                 cdf += p;
                 if u <= cdf {
                     picked = Some(idx);
@@ -221,7 +221,7 @@ pub fn select_discrete_branch(
             probs
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| mask.map_or(true, |m| m[*i] != 0))
+                .filter(|(i, _)| mask.is_none_or(|m| m[*i] != 0))
                 .max_by(|(ia, pa), (ib, pb)| pa.total_cmp(pb).then_with(|| ib.cmp(ia)))
                 .map(|(i, _)| i)
                 .unwrap_or(0)
