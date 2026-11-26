@@ -1,0 +1,15 @@
+/target/
+**/target/
+.cache/
+python/.venv/
+python/__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+runtime/bin/*.dll
+artifacts/runs/
+*.jsonl
+*.onnx.data
