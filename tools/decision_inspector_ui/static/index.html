@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Inspetor de Árvore de Decisão do BOT</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>Inspetor de Árvore de Decisão do BOT</h1>
+        <p class="subtitle">Auditoria de Probabilidades, Entropia e Motivos de Escolha (SDK ML/RL)</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="active-log-badge" class="log-badge">Nenhum log carregado</span>
+      <button id="btn-select-log" class="btn-primary" type="button">Selecionar Log</button>
+    </div>
+  </header>
+
+  <section id="kpi-strip" class="kpi-strip">
+    <div class="kpi-card">
+      <span class="kpi-label">Decisões</span>
+      <strong id="kpi-total" class="kpi-value">0</strong>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Entropia Média</span>
+      <strong id="kpi-entropy" class="kpi-value">0.000</strong>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Latência Média</span>
+      <strong id="kpi-latency" class="kpi-value">0 µs</strong>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Backend</span>
+      <strong id="kpi-backend" class="kpi-value">—</strong>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Fallbacks</span>
+      <strong id="kpi-fallbacks" class="kpi-value">0</strong>
+    </div>
+  </section>
+
+  <main class="workspace">
+    <aside class="sidebar">
+      <div class="panel-header">
+        <h2>Linha do Tempo de Decisões</h2>
+        <div class="nav-buttons">
+          <button id="btn-prev" class="btn-ghost" type="button" title="Decisão anterior">◀</button>
+          <button id="btn-next" class="btn-ghost" type="button" title="Próxima decisão">▶</button>
+        </div>
+      </div>
+
+      <div class="filters">
+        <label>
+          <span>Agente</span>
+          <select id="filter-agent">
+            <option value="all">Todos</option>
+          </select>
+        </label>
+        <label>
+          <span>Motivo</span>
+          <select id="filter-reason">
+            <option value="all">Todos</option>
+            <option value="GreedyMaxProb">GreedyMaxProb</option>
+            <option value="SampledByProbability">SampledByProbability</option>
+            <option value="ReusedBetweenDecisionTicks">ReusedBetweenDecisionTicks</option>
+            <option value="Fallback">Fallback</option>
+          </select>
+        </label>
+        <label class="full-width">
+          <span>Buscar ação ou contexto</span>
+          <input id="filter-search" type="search" placeholder="Ex.: attack, Atena, dash..." />
+        </label>
+      </div>
+
+      <div class="quick-actions">
+        <button id="btn-max-entropy" class="btn-chip" type="button">Maior Incerteza (Entropia)</button>
+        <button id="btn-first-fallback" class="btn-chip" type="button">Ir para Fallback</button>
+      </div>
+
+      <div class="chart-box">
+        <div class="chart-title">Entropia (vermelho) &amp; Confiança (verde) por decisão</div>
+        <svg id="timeline-chart" viewBox="0 0 300 72" preserveAspectRatio="none"></svg>
+      </div>
+
+      <ul id="decision-list" class="decision-list"></ul>
+    </aside>
+
+    <section class="tree-stage">
+      <div id="empty-state" class="empty-state">
+        <p>Selecione um log de jogo clicando em <strong>Selecionar Log</strong>.</p>
+      </div>
+      <div id="tree-view" class="tree-view hidden"></div>
+    </section>
+  </main>
+
+  <div id="log-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop" id="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-title">Selecionar Log de Decisão por Jogo</h2>
+          <p class="subtitle">Alterne entre os logs dos jogos avaliados ou carregue qualquer arquivo <code>.jsonl</code>.</p>
+        </div>
+        <button id="btn-close-modal" class="btn-ghost" type="button">✕</button>
+      </div>
+      <div id="log-cards" class="log-cards"></div>
+      <div class="modal-footer">
+        <label class="btn-secondary file-upload-label">
+          Carregar arquivo .jsonl do computador...
+          <input id="local-file-input" type="file" accept=".jsonl,.json,text/plain" hidden />
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
