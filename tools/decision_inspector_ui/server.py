@@ -16,6 +16,22 @@ from urllib.parse import parse_qs, urlparse
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 _KNOWN_GAMES: dict[str, tuple[str, str]] = {
+    "cs2_bench/interactive_combat.jsonl": (
+        "Counter-Strike 2 — Interativo (Combate ao Vivo)",
+        "Janela Gráfica Win32 • 2v2 Bombsite A (Humano vs IA)",
+    ),
+    "cs2_bench/interactive_buy.jsonl": (
+        "Counter-Strike 2 — Interativo (Economia & Buy)",
+        "Janela Gráfica Win32 • Compras de Armas & Utilitários",
+    ),
+    "cs2_bench/combat_decisions.jsonl": (
+        "Counter-Strike 2 — Combate Tático (2v2)",
+        "C++17 Tactical FPS • Ação em Tempo Real (Hybrid)",
+    ),
+    "cs2_bench/buy_decisions.jsonl": (
+        "Counter-Strike 2 — Economia & Buy Rounds",
+        "C++17 Tactical FPS • Gestão de Economia (Discrete)",
+    ),
     "hades_bench/interactive_combat.jsonl": (
         "Hades Bench — Interativo (Combate ao Vivo)",
         "Janela Gráfica Win32 • Combate Humano vs Bot",
